@@ -10,6 +10,13 @@ struct Observation {
 #endif
 }
 
+private func dominant<T>(_ candidates: [T], area: (T) -> CGFloat) -> T? {
+    let ranked = candidates.map { ($0, area($0)) }.sorted { $0.1 > $1.1 }
+    guard let first = ranked.first, first.1 > 0,
+          ranked.count == 1 || first.1 >= ranked[1].1 * 1.6 else { return nil }
+    return first.0
+}
+
 struct PoseRequests {
     let bodies = VNDetectHumanBodyPoseRequest()
     let faces = VNDetectFaceRectanglesRequest()
@@ -52,20 +59,53 @@ func detectPose(size: CGSize, makeHandler: () -> VNImageRequestHandler) throws -
 private func makeObservation(people: [VNHumanBodyPoseObservation], heads: [VNFaceObservation],
                              hands: [VNHumanHandPoseObservation], size: CGSize) throws -> Observation {
     var result = Observation()
-    result.frame.hand = try classifyHands(hands, size: size)
-    guard people.count <= 1, heads.count <= 1 else {
-        result.frame.multiple = 1
-        return result
+    var face = heads.first
+    var person = people.first
+    if people.count > 1 || heads.count > 1 {
+        // 多人时无法确认手势属于谁，不让旁人触发校准。
+        result.frame.hand = hands.isEmpty ? 0 : 1
+        if !heads.isEmpty {
+            guard let main = dominant(heads, area: { $0.boundingBox.width * $0.boundingBox.height }) else {
+                result.frame.multiple = 1
+                return result
+            }
+            face = main
+            let box = main.boundingBox.insetBy(dx: -main.boundingBox.width * 0.25, dy: -main.boundingBox.height * 0.25)
+            let matches = try people.filter {
+                let nose = try $0.recognizedPoint(.nose)
+                return nose.confidence >= 0.45 && box.contains(nose.location)
+            }
+            // 近景可能只有脸，不能把背景人物的肩髋接到主脸上。
+            person = matches.count == 1 ? matches.first : nil
+        } else {
+            // 侧面看不到脸框时，用颈到髋的像素距离估计人体大小。
+            let poses = try people.map { try $0.recognizedPoints(.all) }
+            guard let index = dominant(Array(poses.indices), area: { i in
+                guard let neck = poses[i][.neck], let root = poses[i][.root],
+                      neck.confidence >= 0.45, root.confidence >= 0.45 else { return 0 }
+                let dx = (neck.x - root.x) * size.width, dy = (neck.y - root.y) * size.height
+                return dx*dx + dy*dy
+            }) else {
+                result.frame.multiple = 1
+                return result
+            }
+            person = people[index]
+        }
+    } else {
+        result.frame.hand = try classifyHands(hands, size: size)
     }
-    if let face = heads.first {
+    if let face {
         result.frame.width = face.boundingBox.width
         result.frame.y = 1 - face.boundingBox.midY
-        if let pitch = face.pitch, let yaw = face.yaw, abs(yaw.doubleValue) < 0.60 {
-            result.frame.frontal = 1
+        if let pitch = face.pitch, let yaw = face.yaw {
+            result.frame.faceX = face.boundingBox.midX
+            result.frame.yaw = yaw.doubleValue
+            result.frame.frontal = abs(yaw.doubleValue) < 0.60 ? 1 : 0
             result.frame.pitch = pitch.doubleValue * 180 / .pi
+            result.points = [CGPoint(x: face.boundingBox.midX * size.width, y: result.frame.y * size.height)]
         }
     }
-    guard let person = people.first else { return result }
+    guard let person else { return result }
     let joints = try person.recognizedPoints(.all)
     func point(_ name: VNHumanBodyPoseObservation.JointName) -> CGPoint? {
         guard let p = joints[name], p.confidence >= 0.45, p.x > 0, p.x < 1, p.y > 0, p.y < 1 else { return nil }
@@ -93,12 +133,16 @@ private func makeObservation(people: [VNHumanBodyPoseObservation], heads: [VNFac
     result.frame.hip = joint(hip)
     result.frame.span = -1
     if let left, let right { result.frame.span = hypot(left.x - right.x, left.y - right.y) }
+    if let leftHip, let rightHip {
+        result.frame.hipSpan = hypot(leftHip.x - rightHip.x, leftHip.y - rightHip.y)
+    }
     result.points = [nose, left, right, leftHip, rightHip].compactMap { $0 } + ears
-    if let face = heads.first, let nose {
+    if let face, let nose {
         let box = face.boundingBox.insetBy(dx: -face.boundingBox.width * 0.25, dy: -face.boundingBox.height * 0.25)
         if !box.contains(CGPoint(x: nose.x/size.width, y: 1-nose.y/size.height)) {
             // 单张脸与单个人体的位置不一致时，无法确认两者是否属于同一人。
             result.frame.frontal = 0
+            result.frame.faceX = 0
             result.frame.nose = PostureJoint()
             result.points = []
         }

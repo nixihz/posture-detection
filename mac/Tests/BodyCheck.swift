@@ -12,6 +12,7 @@ struct BodyCheck {
         precondition(PostureInit(&config, &enabled) > 0)
         let paths = CommandLine.arguments.dropFirst()
         precondition(paths.count == 8)
+        try checkBackgroundPerson(paths.first!)
         let frames = try paths.map { path in
             let url = URL(fileURLWithPath: path)
             let source = CGImageSourceCreateWithURL(url as CFURL, nil)!
@@ -37,7 +38,8 @@ struct BodyCheck {
         print("正面、侧面、多人和斜侧面样图通过")
         // 用直立侧面作为参考，检查实际前倾照片能否通过完整判断链路。
         PostureRestore(Calibration(frontPitch: 0, width: 0.24, y: 0.31, sideHead: 0,
-                                   sideTorso: 0, sideNeck: 0, hasFront: 1, hasSide: 1))
+                                   sideTorso: 0, sideNeck: 0, hasFront: 1, hasSide: 1,
+                                   closeX: 0, closeWidth: 0, closeYaw: 0, closePitch: 0))
         precondition(PostureObserve(side.frame).state == 5)
         print("前倾样图通过")
         var raised = side.frame
@@ -64,6 +66,31 @@ struct BodyCheck {
         PostureRestore(saved)
         precondition(PostureObserve(side.frame).state == 1 && PostureObserve(front.frame).state == 1)
         print("保留正面标准、侧面校准和重新加载通过")
+    }
+
+    private static func checkBackgroundPerson(_ path: String) throws {
+        let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)!
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+        let w = image.width, h = image.height
+        let canvas = CGContext(data: nil, width: w * 2, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        for scale in [0.5, 1.0] {
+            canvas.draw(image, in: CGRect(x: 0, y: 0, width: Double(w)*scale, height: Double(h)*scale))
+            canvas.draw(image, in: CGRect(x: w, y: 0, width: w, height: h))
+            let composite = canvas.makeImage()!
+            let handler = VNImageRequestHandler(cgImage: composite)
+            let faces = VNDetectFaceRectanglesRequest()
+            try handler.perform([faces])
+            precondition(faces.results?.count == 2)
+            let pose = try detectPose(size: CGSize(width: w * 2, height: h)) {
+                VNImageRequestHandler(cgImage: composite)
+            }
+            if scale == 0.5 {
+                precondition(pose.frame.multiple == 0 && pose.frame.faceX > 0.5 && pose.frame.nose.x > Double(w))
+            } else {
+                precondition(pose.frame.multiple == 1)
+            }
+        }
     }
 
     @MainActor

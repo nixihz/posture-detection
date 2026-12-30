@@ -21,6 +21,7 @@ const (
 	NeedsCalibration
 	MultiplePeople
 	ReleaseHand
+	ForwardRisk
 )
 
 type Result struct {
@@ -110,7 +111,7 @@ func (m *Monitor) Observe(now time.Time, f Face) Result {
 }
 
 func (state State) abnormal() bool {
-	return state == TooClose || state == HeadLow || state == Leaning || state == Slouch
+	return state == TooClose || state == HeadLow || state == Leaning || state == Slouch || state == ForwardRisk
 }
 
 func (m *Monitor) evaluate(now time.Time, state, current State) Result {

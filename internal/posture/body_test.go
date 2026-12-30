@@ -47,6 +47,37 @@ func TestProfileDistinguishesHeadTorsoAndSlouch(t *testing.T) {
 	}
 }
 
+func TestProfileLevelHeadForward(t *testing.T) {
+	f := profile()
+	f.Nose.X += 30
+	f.Ear.X += 30
+	m := calibrated(t, f)
+	f.Nose.X += 30
+	f.Ear.X += 30
+	for i := 0; i <= 15; i++ {
+		r := m.Track(time.Unix(14+int64(i), 0), f)
+		if r.State != Slouch || r.Alert != (i == 15) {
+			t.Fatalf("平视向前伸脖子第 %d 秒 %+v", i, r)
+		}
+	}
+}
+
+func TestProfileWithFarShoulderHidden(t *testing.T) {
+	f := profile()
+	f.ShoulderSpan = -1
+	f.HipSpan = 25
+	m := calibrated(t, f)
+	f.Nose.X += 10
+	f.Ear.X += 10
+	if r := m.Track(time.Unix(14, 0), f); r.View != Side || r.State != Normal {
+		t.Fatal(r)
+	}
+	f.HipSpan = 120
+	if r := m.Track(time.Unix(15, 0), f); r.State != Insufficient {
+		t.Fatal(r)
+	}
+}
+
 func TestProfileMirroringAndMissingEvidence(t *testing.T) {
 	m := calibrated(t, profile())
 	f := profile()
@@ -73,6 +104,44 @@ func TestProfileMirroringAndMissingEvidence(t *testing.T) {
 		got := m.Track(time.Unix(14+int64(sec), 0), sample)
 		if got.State != want || got.Alert {
 			t.Fatalf("第 %d 秒 %+v", sec, got)
+		}
+	}
+}
+
+func TestLookingDownAtDesk(t *testing.T) {
+	for _, yaw := range []float64{0, -.45} {
+		f := Frame{Face: Face{Width: .17, Y: .53}, FaceX: .44, Yaw: yaw, Frontal: true, Pitch: 1.2}
+		m := calibrated(t, f)
+		f.Pitch = 6
+		if r := m.Track(time.Unix(14, 0), f); r.State != Normal {
+			t.Fatal(r)
+		}
+		f.Pitch = 11
+		if r := m.Track(time.Unix(15, 0), f); r.State != HeadLow {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestObliqueCloseUp(t *testing.T) {
+	for _, sign := range []float64{-1, 1} {
+		f := Frame{Face: Face{Width: .18, Y: .55}, FaceX: .5, Yaw: sign * .65}
+		m := calibrated(t, f)
+		if m.Standard.HasFront || m.Standard.HasSide {
+			t.Fatal("近景不能覆盖正面或侧面标准")
+		}
+		f.FaceX += sign * .05
+		f.Face.Width = .207
+		turn := f
+		turn.Yaw = sign * 1.1
+		if r := m.Track(time.Unix(13, 0), turn); r.State != Insufficient {
+			t.Fatal(r)
+		}
+		for i := 0; i <= 15; i++ {
+			r := m.Track(time.Unix(14+int64(i), 0), f)
+			if r.View != CloseUp || r.State != ForwardRisk || r.Alert != (i == 15) {
+				t.Fatal(i, r)
+			}
 		}
 	}
 }

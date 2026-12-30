@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 final class Monitor: ObservableObject {
     enum State: Equatable {
-        case waiting, denied, connecting, reconnecting, paused, absent, normal, near, low, calibrating, invalidConfig, leaning, slouch, uncertain, needsCalibration, multiple, releaseHand
+        case waiting, denied, connecting, reconnecting, paused, absent, normal, near, low, calibrating, invalidConfig, leaning, slouch, uncertain, needsCalibration, multiple, releaseHand, forwardRisk
 
         var title: String {
             switch self {
@@ -19,6 +19,7 @@ final class Monitor: ObservableObject {
             case .low: "低头"
             case .leaning: "身体前倾"
             case .slouch: "含胸风险"
+            case .forwardRisk: "疑似前伸"
             case .uncertain: "关键点不足"
             case .needsCalibration: "请先校准"
             case .multiple: "多人入镜"
@@ -28,7 +29,7 @@ final class Monitor: ObservableObject {
             }
         }
 
-        var warning: Bool { self == .near || self == .low || self == .leaning || self == .slouch }
+        var warning: Bool { self == .near || self == .low || self == .leaning || self == .slouch || self == .forwardRisk }
     }
 
     @Published private(set) var state = State.waiting
@@ -42,8 +43,22 @@ final class Monitor: ObservableObject {
         }
     }
     private var standard = Calibration()
-    var calibrated: Bool { view == 1 ? standard.hasFront != 0 : view == 2 && standard.hasSide != 0 }
-    var viewName: String { view == 1 ? "正面" : view == 2 ? "侧面" : "待识别" }
+    var calibrated: Bool {
+        switch view {
+        case 1: standard.hasFront != 0
+        case 2: standard.hasSide != 0
+        case 3: standard.closeWidth > 0
+        default: false
+        }
+    }
+    var viewName: String {
+        switch view {
+        case 1: "正面"
+        case 2: "侧面"
+        case 3: "斜侧近景"
+        default: "待识别"
+        }
+    }
     @Published private(set) var calibrating = false
     @Published private(set) var camera: Camera?
     let reminders = Reminders()
@@ -85,9 +100,17 @@ final class Monitor: ObservableObject {
            v.count == 8, v.allSatisfy({ $0.isFinite }) {
             standard = Calibration(frontPitch: v[0], width: v[1], y: v[2], sideHead: v[3],
                                    sideTorso: v[4], sideNeck: v[5], hasFront: v[6] == 1 ? 1 : 0,
-                                   hasSide: v[7] == 1 ? 1 : 0)
-            PostureRestore(standard)
+                                   hasSide: v[7] == 1 ? 1 : 0,
+                                   closeX: 0, closeWidth: 0, closeYaw: 0, closePitch: 0)
         }
+        if let v = values.array(forKey: "closeCalibration") as? [Double],
+           v.count == 4, v.allSatisfy({ $0.isFinite }) {
+            standard.closeX = v[0]
+            standard.closeWidth = v[1]
+            standard.closeYaw = v[2]
+            standard.closePitch = v[3]
+        }
+        PostureRestore(standard)
     }
 
     func setDelay(_ seconds: Int) {
@@ -219,6 +242,7 @@ final class Monitor: ObservableObject {
             standard = PostureStandard()
 #if !CAMERA_BENCHMARK
             let c = standard
+            UserDefaults.standard.set([c.closeX, c.closeWidth, c.closeYaw, c.closePitch], forKey: "closeCalibration")
             UserDefaults.standard.set([c.frontPitch, c.width, c.y, c.sideHead, c.sideTorso, c.sideNeck,
                                        Double(c.hasFront), Double(c.hasSide)], forKey: "poseCalibrationV2")
 #endif
@@ -236,6 +260,7 @@ final class Monitor: ObservableObject {
         case 8: next = .needsCalibration
         case 9: next = .multiple
         case 10: next = .releaseHand
+        case 11: next = .forwardRisk
         default: next = .absent
         }
         let sampling = next == .releaseHand || next == .calibrating
@@ -292,12 +317,15 @@ final class Monitor: ObservableObject {
         case .reconnecting: "请检查相机连接，应用会自动重试。"
         case .paused: "相机已关闭，恢复检测后重新计时。"
         case .absent: calibrating ? "请回到画面中，重新保持坐直 3 秒。" : "已暂停提醒，回到画面后自动恢复。"
+        case .normal where view == 3: "头部角度和位置均在个人范围内。"
         case .normal: view == 1 ? "低头角度和距离均在个人范围内。" : "头部和躯干角度均在个人范围内。"
         case .needsCalibration: "请保持自然坐直，校准当前机位。"
-        case .uncertain: "请正对相机，或从侧面拍到头、肩和髋。"
-        case .multiple: "请保持单人入镜，暂时停止提醒。"
+        case .uncertain where view == 3: "请看向校准时的方向，或重新校准。"
+        case .uncertain: "请让相机看清面部，或从侧面拍到头、肩和髋。"
+        case .multiple: "暂时分不清监测对象，请稍微靠近相机。"
         case .leaning: "上身前倾较多，试着靠回椅背。"
         case .slouch: "头颈相对躯干前伸，试着放松肩膀、收下巴。"
+        case .forwardRisk: "头部比校准时更靠前，试着坐直、收下巴。"
         case .near: "试着向后坐一点，保持舒适的阅读距离。"
         case .low: "试着抬头坐直，放松肩颈。"
         case .releaseHand: "手移出画面后，坐直 3 秒即可完成校准。"

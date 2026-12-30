@@ -48,12 +48,14 @@ struct Panel: View {
                 Text(monitor.state.title).font(.title.bold())
                 Text(monitor.detail).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).frame(height: 36)
-                if monitor.state.warning && monitor.hasReminders {
-                    ProgressView(value: Double(min(monitor.elapsed, monitor.delay)), total: Double(monitor.delay))
+                VStack(spacing: 7) {
+                    ProgressView(value: Double(min(monitor.elapsed, monitor.delay)), total: Double(max(1, monitor.delay)))
                         .tint(tint)
                     Text("持续 \(monitor.elapsed) 秒 · 满 \(monitor.delay) 秒提醒")
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
+                .opacity(monitor.state.warning && monitor.hasReminders ? 1 : 0)
+                .accessibilityHidden(!monitor.state.warning || !monitor.hasReminders)
             }
             if monitor.state == .denied {
                 Button("打开相机设置") {
@@ -194,6 +196,9 @@ private struct DelayRow: View {
                 committedOnClick = false
                 input = String(monitor.delay)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            editing = false
         }
     }
 
